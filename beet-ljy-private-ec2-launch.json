@@ -1,0 +1,22 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowBeetPrivateSubnet",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:ap-northeast-2:536055838485:subnet/subnet-064a6e704bbc519a0"
+    },
+    {
+      "Sid": "AllowTaggedBeetInstances",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:ap-northeast-2:536055838485:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "Beet"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,116 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "LaunchInBeetSubnet",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:ap-northeast-2::image/ami-*",
+        "arn:aws:ec2:ap-northeast-2:536055838485:subnet/subnet-0a0d90c95af7a5a3b",
+        "arn:aws:ec2:ap-northeast-2:536055838485:network-interface/*",
+        "arn:aws:ec2:ap-northeast-2:536055838485:security-group/*",
+        "arn:aws:ec2:ap-northeast-2:536055838485:key-pair/*",
+        "arn:aws:ec2:ap-northeast-2:536055838485:volume/*"
+      ]
+    },
+    {
+      "Sid": "LaunchTaggedInstances",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:ap-northeast-2:536055838485:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "Beet",
+          "ec2:InstanceType": [
+            "t3.small",
+            "t3.medium"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagDuringLaunch",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": [
+        "arn:aws:ec2:ap-northeast-2:536055838485:instance/*",
+        "arn:aws:ec2:ap-northeast-2:536055838485:volume/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "RunInstances"
+        }
+      }
+    },
+    {
+      "Sid": "ManageBeetInstances",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:StartInstances",
+        "ec2:StopInstances",
+        "ec2:RebootInstances",
+        "ec2:TerminateInstances"
+      ],
+      "Resource": "arn:aws:ec2:ap-northeast-2:536055838485:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:ResourceTag/Project": "Beet"
+        }
+      }
+    },
+    {
+      "Sid": "ListInstanceProfiles",
+      "Effect": "Allow",
+      "Action": "iam:ListInstanceProfiles",
+      "Resource": "*"
+    },
+    {
+      "Sid": "PassMonitoringRole",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::536055838485:role/beet-monitoring-ec2-role",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "ec2.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "ListS3Buckets",
+      "Effect": "Allow",
+      "Action": "s3:ListAllMyBuckets",
+      "Resource": "*"
+    },
+    {
+      "Sid": "CreateBeetBucket",
+      "Effect": "Allow",
+      "Action": "s3:CreateBucket",
+      "Resource": "arn:aws:s3:::beet-project-storage-536055838485",
+      "Condition": {
+        "StringEquals": {
+          "s3:LocationConstraint": "ap-northeast-2"
+        }
+      }
+    },
+    {
+      "Sid": "ManageBeetBucket",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation"
+      ],
+      "Resource": "arn:aws:s3:::beet-project-storage-536055838485"
+    },
+    {
+      "Sid": "ManageBeetObjects",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": "arn:aws:s3:::beet-project-storage-536055838485/*"
+    }
+  ]
+}

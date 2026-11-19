@@ -1,0 +1,22 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CreateBeetMonitoringKey",
+      "Effect": "Allow",
+      "Action": "ec2:CreateKeyPair",
+      "Resource": "arn:aws:ec2:ap-northeast-2:536055838485:key-pair/beet-monitoring-key"
+    },
+    {
+      "Sid": "TagBeetMonitoringKey",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:ap-northeast-2:536055838485:key-pair/beet-monitoring-key",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "CreateKeyPair"
+        }
+      }
+    }
+  ]
+}
