@@ -1,0 +1,151 @@
+# Beet팀 통합 모니터링 — 로컬 개발용
+# 나중에 EC2로 옮길 때 이 폴더 통째로 복사 후 `docker compose up -d`
+services:
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle          # curl -X POST localhost:9090/-/reload 로 설정 재적용
+      - --web.enable-remote-write-receiver  # 온프레미스에서 remote_write로 밀어넣을 때 대비
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prom-data:/prometheus
+    ports:
+      - "9090:9090"
+    restart: always   # 11/19 수동 정지 후 EC2 재기동 때 안 올라와 12시간 지표 공백 → 항상 다시 올라오게
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    container_name: alertmanager
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+    volumes:
+      - ./alertmanager:/etc/alertmanager:ro
+      - ./secrets:/etc/alertmanager-secrets:ro
+    ports:
+      - "9093:9093"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+  # 분석 프로그램: 지표를 읽고 재배치 / VM3 추가 / AWS 확장 / 회수를 판단
+  analyzer:
+    build: ./analyzer
+    container_name: analyzer
+    environment:
+      - PROMETHEUS_URL=http://prometheus:9090
+      - DRY_RUN=true          # 기본은 판단·알림만
+      - LIVE_ADD_VM=true      # 단, VM3 추가는 실제 실행 (SSH → cp Ansible). 회수 등 나머지는 알림만
+      - AWS_ENABLED=false     # AWS 확장(선택 범위)을 넣기로 하면 true
+      - DEMO_MODE=false       # true면 시연용(5분 창·리드타임 1분·쿨다운 2분), 실행은 전부 알림만
+    volumes:
+      - ./secrets:/run/secrets:ro   # 파일 하나만 마운트하면 파일이 없을 때 폴더로 생겨버려서 폴더째 마운트
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  # 시연 콘솔: 버튼으로 부하 만들기 (Cloudflare 도메인 → EC2 8088)
+  console:
+    image: python:3.12-slim
+    container_name: beet-console
+    command: ["python", "/app/console.py"]
+    environment:
+      - PROM_URL=http://prometheus:9090
+      - K8S_URL=${K3S_API_URL:-https://CHANGE_ME:6443}   # .env에 K3S_API_URL=https://<cp Tailscale IP>:6443
+      - TOKEN_FILE=/run/secrets/k3s_console_token
+      - CONSOLE_PASSWORD_FILE=/run/secrets/console_password
+      - GRAFANA_URL=https://grafana.monittoring.co.kr/d/beet-decision
+      - LOAD_MAX=30
+    volumes:
+      - ./console:/app:ro
+      - ./secrets:/run/secrets:ro
+    ports:
+      - "8088:8080"
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  # 로컬 테스트용 수집 대상 (실제로는 OpenStack 노드·VM에 설치된 exporter를 긁어옴)
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: node-exporter
+    command:
+      - --path.rootfs=/host
+    volumes:
+      - /:/host:ro
+    pid: host
+    restart: unless-stopped
+
+  # ── 시연 전용 ──────────────────────────────────────────
+  # 1GB짜리 가상 디스크(demo-disk)만 측정하는 exporter
+  demo-exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: demo-exporter
+    command:
+      - --collector.disable-defaults
+      - --collector.filesystem
+    volumes:
+      - demo-disk:/demo:ro
+    restart: unless-stopped
+
+  # 리허설 모드: 실제 K3s·OpenStack이 꺼져 있을 때 가짜 클러스터 지표로 전체 흐름 시연
+  # 실행: docker compose --profile rehearsal up -d fake-cluster
+  # 종료: docker compose --profile rehearsal rm -sf fake-cluster   (실제 클러스터가 켜지면 꼭 끌 것)
+  fake-cluster:
+    image: python:3.12-slim
+    container_name: fake-cluster
+    profiles: ["rehearsal"]
+    command: ["python", "/app/fake_cluster.py"]
+    volumes:
+      - ./rehearsal:/app:ro
+    environment:
+      - RAMP_PCT_PER_MIN=1.5
+      - FLAT_MIN=5
+      - START_PCT=11
+
+  # 디스크 채우기: 시작하면 기존 파일 지우고 5초마다 10MB씩 씀 (약 8분에 가득)
+  # 실행: docker compose --profile demo up -d --force-recreate filler
+  filler:
+    image: alpine:3.20
+    container_name: filler
+    profiles: ["demo"]
+    volumes:
+      - demo-disk:/data
+    command:
+      - sh
+      - -c
+      - |
+        rm -f /data/*
+        i=0
+        while [ $$i -lt 100 ]; do
+          i=$$((i+1))
+          dd if=/dev/zero of=/data/f$$i bs=1M count=10 2>/dev/null || break
+          sleep 5
+        done
+        echo "fill done"
+        sleep infinity
+    restart: "no"
+
+volumes:
+  prom-data:
+  grafana-data:
+  demo-disk:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=1g

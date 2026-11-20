@@ -1,0 +1,84 @@
+---
+- name: 1. 필수 패키지 설치
+  become: true
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - curl
+      - gnupg
+    state: present
+    update_cache: true
+
+- name: 2. Docker GPG 키 및 저장소 등록
+  become: true
+  ansible.builtin.shell: |
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+    chmod a+r /etc/apt/keyrings/docker.asc
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | tee /etc/apt/sources.list.d/docker.list > /dev/null
+  args:
+    creates: /etc/apt/sources.list.d/docker.list
+
+- name: 3. Docker 및 Docker Compose 설치
+  become: true
+  ansible.builtin.apt:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+    update_cache: true
+
+- name: 4. ubuntu 유저를 docker 그룹에 추가
+  become: true
+  ansible.builtin.user:
+    name: ubuntu
+    groups: docker
+    append: true
+
+- name: 5. Tailscale GPG 키 및 저장소 등록
+  become: true
+  ansible.builtin.shell: |
+    curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/$(. /etc/os-release && echo "$VERSION_CODENAME").noarmor.gpg | tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null
+    curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/$(. /etc/os-release && echo "$VERSION_CODENAME").tailscale-keyring.list | tee /etc/apt/sources.list.d/tailscale.list
+  args:
+    creates: /etc/apt/sources.list.d/tailscale.list
+
+- name: 6. Tailscale 패키지 설치 (연동은 배포 후 수동 진행)
+  become: true
+  ansible.builtin.apt:
+    name: tailscale
+    state: present
+    update_cache: true
+
+- name: 6-1. Tailscale VPN 자동 연결
+  become: true
+  ansible.builtin.command: >
+    tailscale up --authkey={{ tailscale_auth_key }} --hostname=beet-monitoring --accept-routes
+  args:
+    creates: /var/lib/tailscale/tailscaled.state
+  when: tailscale_auth_key is defined and tailscale_auth_key | length > 0
+
+- name: 7. 모니터링 디렉토리 및 설정 파일 복사
+  ansible.builtin.copy:
+    src: monitoring/
+    dest: /home/ubuntu/monitoring/
+    owner: ubuntu
+    group: ubuntu
+    mode: preserve
+
+- name: 8. secrets 디렉토리 생성 (보안 파일용)
+  ansible.builtin.file:
+    path: /home/ubuntu/monitoring/secrets
+    state: directory
+    owner: ubuntu
+    group: ubuntu
+    mode: '0700'
+
+- name: 9. Docker Compose로 모니터링 스택 빌드 및 실행
+  become: true
+  ansible.builtin.command: docker compose up -d --build
+  args:
+    chdir: /home/ubuntu/monitoring

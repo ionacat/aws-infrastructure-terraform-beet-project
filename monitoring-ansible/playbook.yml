@@ -1,0 +1,4 @@
+- name: Deploy BEET Monitoring Stack on EC2
+  hosts: monitoring
+  roles:
+    - monitoring

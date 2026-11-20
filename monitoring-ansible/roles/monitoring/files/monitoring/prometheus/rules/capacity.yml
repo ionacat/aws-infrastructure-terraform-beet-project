@@ -1,0 +1,74 @@
+# 핵심 주장: "임계치 알림은 늦다 → 예측 알림이 먼저 울린다"
+# 예측값은 분석 프로그램(analyzer)이 직접 계산해서 beet_forecast_value 로 내보냄
+# 두 알림의 발생 시각 차이(선행 시간)를 시연 지표로 기록
+groups:
+  - name: capacity-recording
+    interval: 30s
+    rules:
+      # 디스크 사용률 (%)
+      - record: beet:disk_used:ratio
+        expr: |
+          1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs"}
+            / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs"}
+
+      # 디스크 가득 찰 때까지 남은 시간 (초) — 줄어드는 중일 때만 값이 생김
+      - record: beet:disk_time_to_full:seconds
+        expr: |
+          node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs"}
+            / (-deriv(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs"}[30m]) > 0)
+
+      # 대조군: Prometheus 기본 직선 예측 (급증 필터 없음) — 알림엔 안 쓰고 "기본 vs 우리" 비교용
+      - record: beet:disk_avail:predict_linear_4h
+        expr: |
+          predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs"}[30m], 4 * 3600)
+
+      # 메모리 사용률
+      - record: beet:mem_used:ratio
+        expr: 1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes
+
+  - name: capacity-alerts
+    rules:
+      # ① 대조군: 전통적인 임계치 알림
+      - alert: DiskUsageHigh_Threshold
+        expr: beet:disk_used:ratio > 0.90
+        for: 1m
+        labels:
+          severity: warning
+          method: threshold
+        annotations:
+          summary: "[임계치] {{ $labels.instance }} {{ $labels.mountpoint }} 사용률 {{ $value | humanizePercentage }}"
+
+      # ② 우리 방식: 분석 프로그램이 예측한 4시간 뒤 남은 용량 범위의 상한(좋은 쪽 끝)까지 0 미만
+      #    (직선 예측 + 급증 필터 + 예측 범위 → 일회성 급증, 들쭉날쭉한 데이터로 인한 오탐 방지)
+      - alert: DiskWillFillIn4h_Predict
+        expr: |
+          beet_forecast_upper{target="disk_avail_bytes"} < 0
+          and on(instance, mountpoint) beet:disk_used:ratio > 0.50
+        for: 5m
+        labels:
+          severity: warning
+          method: predict
+        annotations:
+          summary: "[예측] {{ $labels.instance }} {{ $labels.mountpoint }} 4시간 내 고갈 예상"
+          description: "BEET 예측 범위의 상한까지 0 미만 — 4시간 안에 가득 찰 가능성이 높음. 확장/이관 판단 필요."
+
+      - alert: MemoryWillExhaustIn1h_Predict
+        expr: beet_forecast_upper{target="memory_avail_bytes"} < 0
+        for: 5m
+        labels:
+          severity: warning
+          method: predict
+        annotations:
+          summary: "[예측] {{ $labels.instance }} 1시간 내 메모리 고갈 예상"
+
+      # ③ 분석 프로그램이 멈추면 예측 알림도 멈추므로 따로 감시
+      - alert: AnalyzerDown
+        expr: time() - beet_analyzer_last_run_timestamp_seconds > 180 or absent(beet_analyzer_last_run_timestamp_seconds)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "[분석 프로그램] 3분 이상 판단 없음 — 예측·자동 대응 중단 상태"
+
+  # 시연 때는 아래처럼 창/예측 구간을 짧게 줄여서 수 분 안에 울리게 조정
+  # predict_linear(...[5m], 600) < 0  → 최근 5분 추세로 10분 뒤 예측

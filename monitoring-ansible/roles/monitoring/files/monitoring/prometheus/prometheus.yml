@@ -1,0 +1,53 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    team: beet
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # 모니터링 서버 자신 (3계층 대시보드의 물리 호스트와 섞이지 않게 layer를 따로 둠)
+  - job_name: node
+    static_configs:
+      - targets: ["node-exporter:9100"]
+        labels:
+          layer: monitoring
+          site: aws
+
+  # 분석 프로그램이 직접 계산한 예측값 (beet_forecast_*)
+  # honor_labels: 예측 대상의 원래 라벨(instance, mountpoint 등)을 그대로 유지
+  - job_name: analyzer
+    honor_labels: true
+    static_configs:
+      - targets: ["analyzer:8000"]
+
+  # 시연 전용 (5초마다 수집)
+  - job_name: demo
+    scrape_interval: 5s
+    static_configs:
+      - targets: ["demo-exporter:9100"]
+        labels:
+          site: demo
+
+  # 리허설 모드 가짜 클러스터 (fake-cluster 컨테이너가 떠 있을 때만 up)
+  - job_name: rehearsal
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["fake-cluster:9101"]
+        labels:
+          site: rehearsal
+
+  # ── 온프레미스 지표는 여기서 긁지 않음 ──
+  # 온프레미스 Prometheus Agent가 remote_write로 밀어 넣음 (push 방식)
+  # 수집 대상·라벨 설정: k8s/prometheus-agent.yaml

@@ -1,0 +1,94 @@
+# ─────────────────────────────────────────────────────────────
+# Beet팀 확장 판단 규칙 (초안)
+#
+# 판단 순서
+#   0단계  트래픽 증가 예측      → KEDA가 파드를 미리 늘림
+#   1단계  특정 VM 과밀          → 파드 증설 대신 재배치
+#   2단계  노드 자원 소진 예측   → VM3 추가 (OpenStack 여유 있을 때)
+#   3단계  사내 포화             → AWS EC2 합류
+#   회수   부하 감소             → AWS부터, 그다음 VM3
+#
+# 전제 (라벨 규칙)
+#   - VM 안의 node_exporter 수집 대상에 layer="vm", vm="<VM 이름>", host="<물리 서버>" 라벨
+#   - AWS 노드 이름에는 "aws" 포함 (예: beet-aws-w1)
+#   - Nextcloud 요청량은 K3s 기본 Ingress인 Traefik 지표에서 가져옴
+#
+# ※ 메트릭 이름은 exporter 버전에 따라 다를 수 있음 → 실제 수집 후 확인하고 맞출 것
+# ※ 기준값(숫자)은 11/19 기준선 측정 후 조정
+# ─────────────────────────────────────────────────────────────
+# 증설·회수·재배치 "판단 알림"은 BEET(analyzer)가 디스코드로 보냄 → 여기엔 기록 규칙만 둠 (중복 알림 방지)
+groups:
+
+  # ── 0단계: 트래픽 예측 → KEDA 입력값 ─────────────────────────
+  - name: scaling-traffic
+    interval: 15s
+    rules:
+      # Nextcloud 현재 초당 요청 수
+      - record: beet:nextcloud_rps
+        expr: sum(rate(traefik_service_requests_total{service=~".*nextcloud.*"}[1m]))
+
+      # 최근 10분 추세로 본 5분 뒤 초당 요청 수 (음수 방지)
+      - record: beet:nextcloud_rps:predict5m
+        expr: clamp_min(predict_linear(beet:nextcloud_rps[10m], 300), 0)
+
+      # KEDA가 읽는 값: 현재값과 예측값 중 큰 쪽
+      #  → 늘어날 땐 예측값으로 미리 늘리고, 줄어드는 중엔 현재값 기준으로 천천히 줄임
+      - record: beet:nextcloud_rps:scaling_input
+        expr: (beet:nextcloud_rps:predict5m > beet:nextcloud_rps) or beet:nextcloud_rps
+
+  # ── 1단계: VM 과밀 판단 (재배치) ─────────────────────────────
+  - name: scaling-overcrowding
+    interval: 15s
+    rules:
+      # VM별 CPU steal 비율 (VM이 CPU를 쓰려는데 물리 서버가 못 내준 시간 비율)
+      - record: beet:vm_cpu_steal:ratio
+        expr: avg by (vm, host) (rate(node_cpu_seconds_total{layer="vm", mode="steal"}[2m]))
+
+      # VM별 CPU 사용률
+      - record: beet:vm_cpu_used:ratio
+        expr: 1 - avg by (vm, host) (rate(node_cpu_seconds_total{layer="vm", mode="idle"}[2m]))
+
+  # ── 2·3단계: 노드 자원 소진 예측 (VM3 / AWS) ─────────────────
+  - name: scaling-capacity
+    interval: 30s
+    rules:
+      # 클러스터 CPU 예약률 = 파드가 요청한 CPU / 노드가 내줄 수 있는 CPU
+      - record: beet:cluster_cpu_requests:ratio
+        expr: |
+          sum(kube_pod_container_resource_requests{resource="cpu"})
+            / sum(kube_node_status_allocatable{resource="cpu"})
+
+      - record: beet:cluster_mem_requests:ratio
+        expr: |
+          sum(kube_pod_container_resource_requests{resource="memory"})
+            / sum(kube_node_status_allocatable{resource="memory"})
+
+      # 10분 뒤 예상 예약률 (CPU·메모리 중 큰 쪽)
+      - record: beet:cluster_requests:predict10m
+        expr: |
+          max(
+            label_replace(predict_linear(beet:cluster_cpu_requests:ratio[15m], 600), "resource", "cpu", "", "")
+            or
+            label_replace(predict_linear(beet:cluster_mem_requests:ratio[15m], 600), "resource", "memory", "", "")
+          )
+
+      # OpenStack 할당량 사용률 (vCPU·RAM 중 큰 쪽)
+      - record: beet:openstack_quota_used:ratio
+        expr: |
+          max(
+            label_replace(sum(openstack_nova_limits_vcpus_used) / sum(openstack_nova_limits_vcpus_max), "resource", "vcpu", "", "")
+            or
+            label_replace(sum(openstack_nova_limits_memory_used) / sum(openstack_nova_limits_memory_max), "resource", "memory", "", "")
+          )
+
+  # ── 회수: AWS부터 → 그다음 VM3 ───────────────────────────────
+  - name: scaling-scalein
+    interval: 30s
+    rules:
+      - record: beet:aws_node:count
+        expr: count(kube_node_info{node=~".*aws.*"}) or on() vector(0)
+
+      # 증설용 VM(VM3) = beet-k3s-w2 (openstack/worker-automation 의 운영 증설 대상)
+      - record: beet:vm3_node:count
+        expr: count(kube_node_info{node="beet-k3s-w2"}) or on() vector(0)
+

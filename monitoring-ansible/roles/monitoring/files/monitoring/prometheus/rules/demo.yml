@@ -1,0 +1,30 @@
+# 시연 전용 규칙 — 1GB 가상 디스크, 수 분 안에 결과가 나오도록 짧게 설정
+# 임계치 알림: 사용률 90% 넘으면
+# 예측 알림:   최근 1분 추세로 5분 뒤 고갈이 예상되면
+groups:
+  - name: demo
+    interval: 5s
+    rules:
+      - record: demo:disk_used:ratio
+        expr: 1 - node_filesystem_avail_bytes{job="demo",mountpoint="/demo"} / node_filesystem_size_bytes{job="demo",mountpoint="/demo"}
+
+      - record: demo:disk_time_to_full:seconds
+        expr: node_filesystem_avail_bytes{job="demo",mountpoint="/demo"} / (-deriv(node_filesystem_avail_bytes{job="demo",mountpoint="/demo"}[1m]) > 0)
+
+      - alert: Demo_Threshold_90
+        expr: demo:disk_used:ratio > 0.90
+        for: 10s
+        labels:
+          severity: warning
+          method: threshold
+        annotations:
+          summary: "[임계치] 시연 디스크 사용률 {{ $value | humanizePercentage }}"
+
+      - alert: Demo_Predict_Full_5m
+        expr: predict_linear(node_filesystem_avail_bytes{job="demo",mountpoint="/demo"}[1m], 300) < 0
+        for: 10s
+        labels:
+          severity: warning
+          method: predict
+        annotations:
+          summary: "[예측] 시연 디스크 5분 내 고갈 예상"
