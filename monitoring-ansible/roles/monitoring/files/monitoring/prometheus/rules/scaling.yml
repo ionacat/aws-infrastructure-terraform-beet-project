@@ -88,7 +88,7 @@ groups:
       - record: beet:aws_node:count
         expr: count(kube_node_info{node=~".*aws.*"}) or on() vector(0)
 
-      # 증설용 VM(VM3) = beet-k3s-w2 (openstack/worker-automation 의 운영 증설 대상)
+      # 증설용 워커 수 = beet-k3s-w2 + beet-k3s-w3 (cp 자동화가 w2 → w3 순서로 만들고 w3 → w2 순서로 회수)
       - record: beet:vm3_node:count
-        expr: count(kube_node_info{node="beet-k3s-w2"}) or on() vector(0)
+        expr: count(kube_node_info{node=~"beet-k3s-w[23]"}) or on() vector(0)
 

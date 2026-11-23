@@ -51,7 +51,6 @@ services:
       - DRY_RUN=true          # 기본은 판단·알림만
       - LIVE_ADD_VM=true      # 단, VM3 추가는 실제 실행 (SSH → cp Ansible). 회수 등 나머지는 알림만
       - AWS_ENABLED=false     # AWS 확장(선택 범위)을 넣기로 하면 true
-      - DEMO_MODE=false       # true면 시연용(5분 창·리드타임 1분·쿨다운 2분), 실행은 전부 알림만
     volumes:
       - ./secrets:/run/secrets:ro   # 파일 하나만 마운트하면 파일이 없을 때 폴더로 생겨버려서 폴더째 마운트
     depends_on:

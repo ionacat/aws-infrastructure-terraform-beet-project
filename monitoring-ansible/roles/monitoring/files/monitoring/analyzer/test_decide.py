@@ -7,13 +7,14 @@ from decide import Action, Decision, Metrics, State, decide, is_repeat, remember
 T0 = 1_000_000.0
 
 
-SOON = {"earliest": 8.0, "expected": 12.0, "latest": 16.0}     # 8분 뒤 포화 → 리드타임+여유(11분)보다 빠름
+SOON = {"earliest": 4.0, "expected": 8.0, "latest": 12.0}      # 4분 뒤 포화 → 리드타임+여유(6분)보다 빠름
 LATER = {"earliest": 40.0, "expected": 45.0, "latest": 50.0}   # 40분 뒤 포화 → 아직 여유
 
 
 def m(**kw) -> Metrics:
     base = dict(steal_by_vm={"w1": 0.02, "w2": 0.03}, requests_saturation=None,
-                cpu_requests_now=0.60, openstack_quota_used=0.50)
+                cpu_requests_now=0.60, openstack_quota_used=0.50,
+                host_mem_avail_gb=9.0)   # 호스트 여유 9GB (못 읽으면 증설 보류)
     base.update(kw)
     return Metrics(**base)
 
@@ -48,12 +49,12 @@ class DecideTest(unittest.TestCase):
     def test_포화가_멀면_대기하고_남은_시간을_알려줌(self):
         d = decide(m(requests_saturation=LATER), State(), T0)
         self.assertEqual(d.action, Action.NONE)
-        self.assertIn("29분 뒤까지는", d.reason)        # 40 − 리드타임 6 − 여유 5 = 29분
+        self.assertIn(f"{40 - config.LEAD_TIME_VM_MIN - config.SAFETY_MIN:.0f}분 뒤까지는", d.reason)        # 40 − 리드타임 3 − 여유 3 = 34분
 
     def test_AWS는_리드타임이_길어서_더_일찍_시작(self):
-        # 14분 뒤 포화: VM(6+5=11분)이면 아직 대기, AWS(10+5=15분)면 지금 시작
+        # 10분 뒤 포화: VM(3+3=6분)이면 아직 대기, AWS(10+3=13분)면 지금 시작
         config.AWS_ENABLED = True
-        sat = {"earliest": 14.0, "expected": 18.0, "latest": 22.0}
+        sat = {"earliest": 10.0, "expected": 14.0, "latest": 18.0}
         self.assertEqual(decide(m(requests_saturation=sat), State(), T0).action, Action.NONE)
         self.assertEqual(decide(m(requests_saturation=sat, vm3_nodes=1), State(), T0).action, Action.ADD_AWS)
 
@@ -61,12 +62,12 @@ class DecideTest(unittest.TestCase):
         s = State(last_action_at=T0 - 60)
         self.assertEqual(decide(m(requests_saturation=SOON), s, T0).action, Action.NONE)
 
-    def test_회수는_15분_지속돼야(self):
+    def test_회수는_10분_지속돼야(self):
         s = State()
         low = m(cpu_requests_now=0.30, aws_nodes=1)
         self.assertEqual(decide(low, s, T0).action, Action.NONE)                    # 막 낮아짐
-        self.assertEqual(decide(low, s, T0 + 10 * 60).action, Action.NONE)          # 10분
-        self.assertEqual(decide(low, s, T0 + 15 * 60).action, Action.REMOVE_AWS)    # 15분
+        self.assertEqual(decide(low, s, T0 + 5 * 60).action, Action.NONE)           # 5분
+        self.assertEqual(decide(low, s, T0 + 10 * 60).action, Action.REMOVE_AWS)    # 10분
 
     def test_부하가_다시_오르면_회수_시간_초기화(self):
         s = State()
@@ -108,9 +109,10 @@ class FlavorTest(unittest.TestCase):
         self.assertEqual(d.action, Action.SATURATED)
         self.assertIn("안전선", d.reason)
 
-    def test_호스트_여유를_못_읽으면_가장_작은_사양(self):
-        d = decide(m(requests_saturation=SOON), State(), T0)
-        self.assertEqual(d.flavor, "t3.medium")
+    def test_호스트_여유를_못_읽으면_증설_보류(self):
+        d = decide(m(requests_saturation=SOON, host_mem_avail_gb=None), State(), T0)
+        self.assertIsNone(d.flavor)
+        self.assertNotEqual(d.action, Action.ADD_VM)
 
 
 class RepeatTest(unittest.TestCase):

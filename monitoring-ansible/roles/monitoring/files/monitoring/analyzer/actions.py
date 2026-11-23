@@ -15,8 +15,8 @@ from decide import Action, Decision
 log = logging.getLogger("analyzer")
 
 TITLES = {   # 실패 알림 등 텍스트용
-    Action.RELOCATE: "재배치", Action.ADD_VM: "VM 추가", Action.ADD_AWS: "AWS 확장",
-    Action.SATURATED: "사내 포화", Action.REMOVE_AWS: "AWS 회수", Action.REMOVE_VM: "VM3 회수",
+    Action.RELOCATE: "재배치", Action.ADD_VM: "증설 워커 추가", Action.ADD_AWS: "AWS 확장",
+    Action.SATURATED: "사내 포화", Action.REMOVE_AWS: "AWS 회수", Action.REMOVE_VM: "증설 워커 회수",
 }
 
 
@@ -56,9 +56,11 @@ def remove_aws() -> None:
 
 def is_live(action: Action) -> bool:
     """이 판단을 실제로 실행하는지 (아니면 알림만).
-    LIVE_ADD_VM=true: VM3 추가만 실제 실행, 나머지는 알림만 / DRY_RUN=true: 전부 알림만 / 시연 모드: 전부 알림만"""
-    if config.DEMO_MODE or action == Action.SATURATED:
+    LIVE_ADD_VM=true: VM3 추가만 실제 실행, 나머지는 알림만 / DRY_RUN=true: 전부 알림만"""
+    if action == Action.SATURATED:
         return False
+    if config.LIVE_WORKER_SCALING:
+        return action in (Action.ADD_VM, Action.REMOVE_VM)
     if config.LIVE_ADD_VM:
         return action == Action.ADD_VM
     return not config.DRY_RUN
@@ -72,10 +74,13 @@ def execute(d: Decision, ex, now: float) -> bool:
     if d.action in (Action.NONE, Action.NO_DATA):
         return False
     if d.action in (Action.ADD_VM, Action.REMOVE_VM) and ex.busy:
-        log.info("VM3 작업 진행 중(%s) → %s 보류", ex.job.stage, d.action.value)
+        log.info("증설 워커 작업 진행 중(%s) → %s 보류", ex.job.stage, d.action.value)
         return False
 
-    notify_discord(embed=card.build(d))
+    embed = card.build(d)
+    if d.action in (Action.ADD_VM, Action.REMOVE_VM):
+        embed["footer"] = {"text": "EC2 판단 → CP 실행" if is_live(d.action) else "DRY-RUN · 실제 실행 안 함"}
+    notify_discord(embed=embed)
 
     if d.action == Action.SATURATED:
         return False
@@ -84,9 +89,9 @@ def execute(d: Decision, ex, now: float) -> bool:
 
     try:
         if d.action == Action.ADD_VM:
-            ex.start_add(now, d.flavor)
+            ex.start_add(now, d.flavor, request=d.request)
         elif d.action == Action.REMOVE_VM:
-            ex.start_remove(now)
+            ex.start_remove(now, request=d.request)
         elif d.action == Action.RELOCATE:
             relocate(d.target)
         elif d.action == Action.ADD_AWS:

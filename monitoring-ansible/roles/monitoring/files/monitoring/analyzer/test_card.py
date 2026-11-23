@@ -4,12 +4,12 @@ import card
 import config
 from decide import Action, Metrics, State, decide
 
-SAT = dict(earliest=9, expected=11, latest=None, slope_per_min=0.06, resource="CPU", current=0.24)
+SAT = dict(earliest=4, expected=6, latest=None, slope_per_min=0.06, resource="CPU", current=0.24)
 
 
 class CardTest(unittest.TestCase):
     def test_VM추가_카드는_3계층과_원인을_보여줌(self):
-        m = Metrics(requests_saturation=SAT, cpu_requests_now=0.24, steal_by_vm={"w1": 0.02},
+        m = Metrics(requests_saturation=SAT, cpu_requests_now=0.24, steal_by_vm={"w1": 0.02}, host_mem_avail_gb=9.0,
                     host_cpu=0.35, host_mem=0.6)
         d = decide(m, State(), 1e6)
         self.assertEqual(d.action, Action.ADD_VM)
@@ -60,24 +60,23 @@ class FlavorCardTest(unittest.TestCase):
 class LiveModeTest(unittest.TestCase):
     """서버 설정 조합별로 '실제 실행'인지 — 서버 actions.py 원래 조건과 같아야 함."""
     def setUp(self):
-        self.saved = (config.DEMO_MODE, config.DRY_RUN, config.LIVE_ADD_VM)
+        self.saved = (config.DRY_RUN, config.LIVE_ADD_VM)
 
     def tearDown(self):
-        config.DEMO_MODE, config.DRY_RUN, config.LIVE_ADD_VM = self.saved
+        config.DRY_RUN, config.LIVE_ADD_VM = self.saved
 
     def test_조합별_실행_여부(self):
         import actions
-        cases = [  # (DEMO, DRY_RUN, LIVE_ADD_VM) → ADD_VM 실행?, REMOVE_VM 실행?
-            ((False, True, False), False, False),
-            ((False, True, True), True, False),
-            ((False, False, True), True, False),
-            ((False, False, False), True, True),
-            ((True, False, False), False, False),
+        cases = [  # (DRY_RUN, LIVE_ADD_VM) → ADD_VM 실행?, REMOVE_VM 실행?
+            ((True, False), False, False),
+            ((True, True), True, False),
+            ((False, True), True, False),
+            ((False, False), True, True),
         ]
-        for (demo, dry, live), add, remove in cases:
-            config.DEMO_MODE, config.DRY_RUN, config.LIVE_ADD_VM = demo, dry, live
-            self.assertEqual(actions.is_live(Action.ADD_VM), add, (demo, dry, live))
-            self.assertEqual(actions.is_live(Action.REMOVE_VM), remove, (demo, dry, live))
+        for (dry, live), add, remove in cases:
+            config.DRY_RUN, config.LIVE_ADD_VM = dry, live
+            self.assertEqual(actions.is_live(Action.ADD_VM), add, (dry, live))
+            self.assertEqual(actions.is_live(Action.REMOVE_VM), remove, (dry, live))
             self.assertFalse(actions.is_live(Action.SATURATED))
 
 

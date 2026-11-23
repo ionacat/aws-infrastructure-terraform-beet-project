@@ -10,6 +10,7 @@
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
+import uuid
 
 import config
 import saturation
@@ -41,6 +42,7 @@ class Metrics:
     host_cpu: Optional[float] = None                  # 물리 호스트 CPU 사용률 (알림 카드용)
     host_mem: Optional[float] = None                  # 물리 호스트 메모리 사용률 (알림 카드용)
     host_mem_avail_gb: Optional[float] = None         # 물리 호스트 실제 남은 메모리 (VM 사양 고를 때)
+    capacity: Optional[dict] = None
 
 
 @dataclass
@@ -52,6 +54,7 @@ class Decision:
     metrics: Optional[Metrics] = None   # 알림 카드에 3계층 근거를 보여주려고 같이 넘김
     lead_min: Optional[float] = None    # 이번 조치의 리드타임
     flavor: Optional[str] = None        # VM3 추가할 때 고른 사양
+    request: Optional[dict] = None
 
 
 @dataclass
@@ -62,6 +65,8 @@ class State:
     sim_vm3: int = 0   # DRY-RUN에서 "VM3를 띄웠다고 치는" 수 → 회수 판단까지 시연 가능
     history: list = field(default_factory=list)   # [(시각, CPU 예약률)] — 회수 알림에 "어디서 내려왔는지" 보여주려고
     last_dry: Optional[tuple] = None   # 실행 안 하고 알림만 보낸 마지막 판단 (조치, 그때 VM3 수) → 같은 알림 반복 방지
+    capacity_nodes: Optional[tuple] = None
+    capacity_seen: float = 0
 
 
 HISTORY_SEC = 2 * 3600
@@ -76,8 +81,7 @@ def choose_flavor(m: Metrics, resource: Optional[str]) -> tuple:
     order = sorted(config.FLAVORS, key=lambda f: f[1], reverse=(resource == "메모리"))
     avail = m.host_mem_avail_gb
     if avail is None:
-        name, gb = min(config.FLAVORS, key=lambda f: f[1])
-        return name, f"{name}({gb:.0f}GB) — 호스트 여유 확인 불가라 가장 작은 사양"
+        return None, "물리 호스트 메모리 지표 없음 — 증설 보류"
     for name, gb in order:
         if avail - gb >= config.HOST_MEM_RESERVE_GB:
             why = "메모리가 먼저 참" if resource == "메모리" else "CPU가 먼저 참"
@@ -116,6 +120,18 @@ def falling_trend(history: list) -> Optional[list]:
 
 
 def decide(m: Metrics, state: State, now: float) -> Decision:
+    if m.capacity is not None:
+        return capacity_decision(m, state, now)
+    d = legacy_decide(m, state, now)
+    if config.LIVE_WORKER_SCALING and d.request is None and d.action in (Action.ADD_VM, Action.REMOVE_VM):
+        if d.action == Action.ADD_VM:
+            return Decision(Action.SATURATED, f"용량 지표를 못 읽어 증설 보류 — {d.reason}", metrics=m)
+        return Decision(Action.NONE, f"용량 지표를 못 읽어 회수 보류 — {d.reason}")
+    return d
+
+
+def legacy_decide(m: Metrics, state: State, now: float) -> Decision:
+    """Retain non-worker decisions when optional capacity telemetry is unavailable."""
     # 지표가 하나도 없으면 판단하지 않음 (수집이 끊긴 걸 '부하 없음'으로 착각하지 않도록)
     if m.requests_saturation is None and m.cpu_requests_now is None and not m.steal_by_vm:
         return Decision(Action.NO_DATA, "Prometheus에서 판단에 필요한 지표를 못 읽음")
@@ -194,3 +210,105 @@ def decide(m: Metrics, state: State, now: float) -> Decision:
                             trend=falling_trend(state.history))
 
     return Decision(Action.NONE, "정상 범위")
+
+
+def capacity_decision(m, state, now):
+    """EC2 chooses the operation; CP uses actual flavor metadata and performs safety admission."""
+    c = m.capacity
+    nodes, demand = c["nodes"], c["demand"]
+    names = tuple(sorted(nodes))
+    if names != state.capacity_nodes or now - state.capacity_seen > 90:
+        state.low_load_since = None
+        state.last_dry = None
+    state.capacity_nodes, state.capacity_seen = names, now
+    managed = [w for w in config.MANAGED_WORKERS if w in nodes]
+    m.vm3_nodes = len(managed)
+    if (not {"beet-k3s-cp", "beet-k3s-w1"}.issubset(nodes)
+            or set(nodes) - {"beet-k3s-cp", "beet-k3s-w1", *config.MANAGED_WORKERS}
+            or any(not n["ready"] for n in nodes.values())
+            or not -10 <= now - c["observed_at"] <= 120):
+        state.low_load_since = None
+        return Decision(Action.NO_DATA, "노드 구성·Ready·지표 최신성 확인 필요", metrics=m)
+    capacity = {r: sum(n[r] for n in nodes.values()) for r in ("cpu", "memory")}
+    if min(capacity.values()) <= 0:
+        return Decision(Action.NO_DATA, "노드 가용 자원 없음", metrics=m)
+    if m.steal_by_vm:
+        vm, steal = max(m.steal_by_vm.items(), key=lambda kv: kv[1])
+        if steal > config.STEAL_THRESHOLD:
+            state.low_load_since = None
+            return Decision(Action.RELOCATE, f"{vm} CPU steal {steal:.0%} — 물리 호스트 과밀, 증설 대신 재배치",
+                            target=vm, metrics=m)
+    sat = m.requests_saturation
+    urgent = bool(sat and sat.get("earliest") is not None
+                  and saturation.lead_time_slack(sat, config.LEAD_TIME_VM_MIN, config.SAFETY_MIN) <= 0)
+    pressure = any(n["used_memory"] / n["memory"] >= config.SCALE_OUT_THRESHOLD
+                   for name, n in nodes.items() if name in config.MANAGED_WORKERS)
+    grow = urgent or pressure or any(demand[r] / capacity[r] >= config.SCALE_OUT_THRESHOLD for r in capacity)
+    cooldown = now - state.last_action_at < max(config.COOLDOWN_SEC, config.LEAD_TIME_VM_MIN * 60)
+    action, target, reason = Action.NONE, None, "정상 범위"
+    if grow:
+        state.low_load_since = None
+        quota = m.openstack_quota_used
+        if cooldown:
+            reason = "확장 필요 — 이전 작업 안정화 대기"
+        elif len(managed) == len(config.MANAGED_WORKERS):
+            action, reason = Action.SATURATED, "w2·w3 확장 한도 도달"
+        elif quota is None or quota >= config.QUOTA_LIMIT:
+            action, reason = Action.SATURATED, "프로젝트 할당량 확인 불가 또는 부족"
+        elif c["host"]["cpu_used_ratio"] >= .85 or c["host"]["free_memory"] < 6 * 1024**3:
+            action, reason = Action.SATURATED, "물리 호스트 CPU·메모리 안전 여유 부족"
+        else:
+            target = next(w for w in config.MANAGED_WORKERS if w not in nodes)
+            action, reason = Action.ADD_VM, "예측 자원 수요 또는 워커 RAM 압박 → EC2 사양 선택 후 단계별 실행 요청"
+    else:
+        low = all(demand[r] / capacity[r] < config.SCALE_IN_THRESHOLD for r in capacity)
+        if not low:
+            state.low_load_since = None
+        elif state.low_load_since is None:
+            state.low_load_since = now
+        if (low and managed and not cooldown and state.low_load_since is not None
+                and now - state.low_load_since >= config.SCALE_IN_HOLD_SEC):
+            target = managed[-1]
+            if all(demand[r] <= (capacity[r] - nodes[target][r]) * .70 for r in capacity):
+                action, reason = Action.REMOVE_VM, "CPU·RAM 안정화 유지 및 잔여 자원 확인 → 마지막 워커부터 회수"
+    request = None
+    if action in (Action.ADD_VM, Action.REMOVE_VM):
+        request = {"version": 1, "request_id": uuid.uuid4().hex, "observed_at": c["observed_at"],
+                   "action": "add" if action == Action.ADD_VM else "remove", "worker": target,
+                   "demand": demand, "host": c["host"]}
+    return Decision(action, reason, target=target, metrics=m, request=request,
+                    lead_min=config.LEAD_TIME_VM_MIN if action == Action.ADD_VM else None)
+
+
+def select_worker_flavor(observation, request):
+    """EC2 selects the exact flavor. CP supplies raw inventory and may only accept/reject it."""
+    c = observation["constraints"]
+    s = observation["snapshot"]
+    demand = {r: max(s["demand"][r], request["demand"][r]) for r in ("cpu", "memory")}
+    need = {r: max(0, demand[r] / config.WORKER_TARGET_UTILIZATION - sum(n[r] for n in s["nodes"].values()),
+                   s["largest_pending"][r]) for r in demand}
+    limits, host = observation["limits"], request["host"]
+    candidates = []
+    for f in observation["flavors"]:
+        if f["name"] not in c["allowed_flavors"] or f["disk"] < c["minimum_disk_gb"]:
+            continue
+        if any(limits[f"max_{r}"] >= 0 and limits[f"used_{r}"] + amount > limits[f"max_{r}"]
+               for r, amount in (("cores", f["vcpus"]), ("ram", f["ram"]), ("instances", 1))):
+            continue
+        if (host["name"] != c["physical_host"] or host["cpu_used_ratio"] >= c["host_cpu_limit"]
+                or f["vcpus"] + c["host_cpu_reserve"] > host["free_vcpus"]
+                or f["ram"] * 1024**2 + c["host_memory_reserve"] > host["free_memory"]
+                or f["disk"] * 1024**3 + c["host_disk_reserve"] > host["free_disk"]):
+            continue
+        candidates.append(f)
+    if not candidates:
+        raise ValueError("No flavor fits the physical host, project quota and image")
+    candidates.sort(key=lambda f: (f["ram"], f["vcpus"], f["disk"], f["name"]))
+    for f in candidates:
+        if (f["vcpus"] - c["node_cpu_reserve"] >= need["cpu"]
+                and f["ram"] * 1024**2 - c["node_memory_reserve"] >= need["memory"]):
+            return f["name"]
+    return max(candidates, key=lambda f: (
+        min((f["vcpus"] - c["node_cpu_reserve"]) / max(need["cpu"], .001),
+            (f["ram"] * 1024**2 - c["node_memory_reserve"]) / max(need["memory"], 1)),
+        f["ram"], f["vcpus"]))["name"]

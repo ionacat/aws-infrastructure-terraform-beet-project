@@ -15,12 +15,40 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("analyzer")
 
 
+def progress(ex, state, now) -> None:
+    """진행 중인 증설·회수 작업을 한 걸음 진행 → 끝났으면 결과 알림."""
+    ev = ex.tick(now)
+    if ev:
+        state.last_action_at = now
+        state.low_load_since = None
+        log.info("실행 결과: %s (%.0f초) %s", ev.kind, ev.elapsed_sec, ev.detail)
+        actions.notify_discord(embed=card.result(ev))
+
+
+def wait_next_cycle(ex, state, until) -> None:
+    """다음 판단 주기까지 기다림. 작업 중이면 그 사이에도 WORKER_POLL_SEC마다 단계 결과를 확인."""
+    while True:
+        left = until - time.time()
+        if left <= 0:
+            return
+        if not ex.busy:
+            time.sleep(left)
+            return
+        time.sleep(min(left, config.WORKER_POLL_SEC))
+        try:
+            progress(ex, state, time.time())
+        except Exception as e:
+            log.error("작업 진행 확인 실패: %s", e)
+
+
 def main() -> None:
-    log.info("BEET에 몸을 맡겨라! 시작 — prometheus=%s, %d초 주기, dry_run=%s, aws=%s, 시연모드=%s",
-             config.PROMETHEUS_URL, config.INTERVAL_SEC, config.DRY_RUN, config.AWS_ENABLED, config.DEMO_MODE)
+    log.info("BEET에 몸을 맡겨라! 시작 — prometheus=%s, %d초 주기, dry_run=%s, 워커 증설·회수 실행=%s, aws=%s",
+             config.PROMETHEUS_URL, config.INTERVAL_SEC, config.DRY_RUN, config.LIVE_WORKER_SCALING,
+             config.AWS_ENABLED)
     exporter.start(config.METRICS_PORT)
     state = State()
     ex = executor.Executor(node_ready=prom.node_ready)
+    state.last_action_at = ex.last_action_at
     last = None
 
     while True:
@@ -28,11 +56,7 @@ def main() -> None:
         try:
             forecasts = forecast.run()
             exporter.update(forecasts, now)
-            # 진행 중인 VM3 작업(생성·회수)을 한 걸음 진행 → 끝났으면 결과 알림
-            ev = ex.tick(now)
-            if ev:
-                log.info("실행 결과: %s (%.0f초) %s", ev.kind, ev.elapsed_sec, ev.detail)
-                actions.notify_discord(embed=card.result(ev))
+            progress(ex, state, now)
             exporter.set_lead_time(ex.last_lead_sec)
 
             metrics = prom.read_metrics(forecasts)
@@ -44,7 +68,7 @@ def main() -> None:
             acting = d.action not in (Action.NONE, Action.NO_DATA)
             if current != last and acting and not actions.is_live(d.action) and is_repeat(state, d, metrics.vm3_nodes):
                 # 알림만 하는 모드에선 실제 상태가 안 바뀌니까 쿨다운이 끝나면 같은 판단이 또 나옴 → 다시 안 보냄
-                log.info("판단: %s — 방금 알린 것과 같음 (VM3 %d대 그대로) → 알림 생략", d.action.value, metrics.vm3_nodes)
+                log.info("판단: %s — 방금 알린 것과 같음 (증설 워커 %d대 그대로) → 알림 생략", d.action.value, metrics.vm3_nodes)
             elif current != last:
                 log.info("판단: %s — %s", d.action.value, d.reason)
                 if acting and actions.execute(d, ex, now):
@@ -54,7 +78,7 @@ def main() -> None:
                         state.last_dry = None          # 실제로 실행했으면 상태가 바뀔 테니 기억 지움
                     else:
                         remember_dry(state, d, metrics.vm3_nodes)
-                    if config.DRY_RUN and not config.LIVE_ADD_VM:   # 실제로 안 띄웠지만 띄운 것처럼 기억 → 다음 판단(포화·회수)이 이어짐
+                    if config.DRY_RUN and not actions.is_live(d.action):
                         if d.action == Action.ADD_VM:
                             state.sim_vm3 = 1
                         elif d.action == Action.REMOVE_VM:
@@ -62,7 +86,7 @@ def main() -> None:
             last = current
         except Exception as e:
             log.error("이번 주기 실패: %s", e)
-        time.sleep(config.INTERVAL_SEC)
+        wait_next_cycle(ex, state, now + config.INTERVAL_SEC)
 
 
 if __name__ == "__main__":

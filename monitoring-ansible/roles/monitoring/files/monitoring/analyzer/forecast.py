@@ -34,9 +34,14 @@ class Target:
 
 
 # 예측 대상 (기준값은 rules/ 의 알림 조건과 맞춤)
-SAT_WINDOW_SEC = (5 if config.DEMO_MODE else 40) * 60   # 예약률 추세를 보는 긴 창 (시연 5분 / 운영 40분)
+SAT_WINDOW_SEC = 20 * 60   # 예약률 추세를 보는 긴 창 (20분)
 
 TARGETS: List[Target] = [
+    # Absolute requests keep VM sizing consistent when the number of nodes changes.
+    Target("cluster_cpu_requested_cores", 'sum(kube_pod_container_resource_requests{resource="cpu"})',
+           window_sec=SAT_WINDOW_SEC, horizon_sec=int((config.LEAD_TIME_VM_MIN + config.SAFETY_MIN) * 60), destep=False),
+    Target("cluster_mem_requested_bytes", 'sum(kube_pod_container_resource_requests{resource="memory"})',
+           window_sec=SAT_WINDOW_SEC, horizon_sec=int((config.LEAD_TIME_VM_MIN + config.SAFETY_MIN) * 60), destep=False),
     Target("disk_avail_bytes",
            'node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs"}',
            window_sec=2 * 3600, horizon_sec=4 * 3600, destep=True),     # 2시간 보고 4시간 뒤
@@ -52,13 +57,13 @@ TARGETS: List[Target] = [
            window_sec=10 * 60, horizon_sec=300, destep=False, despike=False),
 ]
 
-STEP_SEC = 10 if config.DEMO_MODE else 30         # 원본 지표를 몇 초 간격으로 읽을지
+STEP_SEC = 30         # 원본 지표를 몇 초 간격으로 읽을지
 MIN_POINTS = 6         # 이보다 적으면 예측 안 함 (데이터 부족)
 STEP_K = 5.0           # 변화량이 평소(중앙값)에서 이 배수 이상 벗어나면 계단
 STEP_MIN_REL = 0.01    # 그리고 현재 값의 1% 이상 변해야 계단 (잡음 무시)
 MIN_SPAN_RATIO = 0.5   # 쌓인 데이터가 보는 기간의 절반도 안 되면 예측 안 함 (막 시작했을 때 과한 예측 방지)
 Z_95 = 1.96            # 95% 범위
-SAT_SHORT_SEC = (2 if config.DEMO_MODE else 10) * 60  # 포화 시점은 긴 창(전체)과 짧은 창(최근 10분) 둘 다 보고 더 빠른 쪽을 씀
+SAT_SHORT_SEC = 5 * 60  # 포화 시점은 긴 창(전체)과 짧은 창(최근 5분) 둘 다 보고 더 빠른 쪽을 씀
                          # → 천천히 오르는 추세는 긴 창이, 갑자기 몰리는 부하는 짧은 창이 잡음
 
 
