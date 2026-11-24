@@ -63,3 +63,10 @@ resource "aws_route_table_association" "private" {
   subnet_id      = aws_subnet.private.id
   route_table_id = aws_route_table.private.id
 }
+
+# Route traffic to on-premises OpenStack through the Tailscale subnet router.
+resource "aws_route" "private_onprem_tailscale" {
+  route_table_id         = aws_route_table.private.id
+  destination_cidr_block = "10.0.0.0/24"
+  network_interface_id   = aws_instance.monitoring.primary_network_interface_id
+}

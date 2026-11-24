@@ -41,19 +41,19 @@ The NAT gateway ID on the screenshot is not needed in declarative code; it is re
 - The IGW and NAT `Name` tags in `network.tf` are illustrative, **not verified actual tag values**.
 - Regional NAT's auto-managed public address mode is inferred from the earlier setup; verify if necessary.
 - Public subnet's auto-assign public IP and other subnet options were not captured by the four screenshots.
-- IAM, additional route tables and VPN/Tailscale access are not coded yet; EC2 draft is included with open verification items below.
-- SG shows TCP 3000 from `0.0.0.0/0` (Grafana exposure) and TCP 22 from `115.22.178.94/32`; outbound allows all IPv4. These are captured as-is, **not** a security recommendation. Before any live deployment, review port 3000 exposure and prefer private/Tailscale access if feasible.
+- Existing AWS Tailscale subnet routing is represented in network.tf and ec2.tf. OS-level Tailscale configuration remains outside Terraform.
+- The Terraform Security Group draft excludes separate TCP/22 and TCP/3000 rules. These rules were still present in live AWS during the 2026-11-24 inspection. See the Tailscale section below.
 - The SG `Name` tag is a placeholder, since the console list showed no Name tag; actual SG name and description are confirmed.
 
 ## Safe checks and use
 
-`terraform fmt -check` and `terraform validate` can check code locally (the latter may need `terraform init -backend=false` to install the provider). No Terraform CLI was installed in this authoring environment, so **syntax/provider validation has not been performed**.
+`terraform fmt -check` and `terraform validate` can check code locally (the latter may need `terraform init -backend=false` to install the provider). Terraform CLI checks (`terraform fmt -check -diff` and `terraform validate`) passed in AWS CloudShell on 2026-11-24.
 
 `terraform plan` is generally read-oriented, but without importing existing resources it would propose duplicates, **not** confirm that this code matches live AWS. Do not apply such a plan. Do not commit secrets, private SSH keys, or `.tfstate` files.
 
 ## STEP 4 — Monitoring EC2 (captured on 2026-11-18)
 
-The EC2 screenshots show **one running project instance** (`beet-monitoring-ec2`, `i-073e84b6723b69681`, `t3.small`, `ap-northeast-2a`), private address `10.80.2.56`, **no public IPv4**, subnet `subnet-064a6e704bbc519a0`, VPC `vpc-03359be9362a91f7d`, IAM role `beet-monitoring-ec2-role`, and **IMDSv2 Required**. The root `/dev/sda1` uses **8 GiB**, EBS volume `vol-0c26d853a1d672d9a`, with encryption **No**. `ec2.tf` captures these settings.
+The EC2 screenshots show **one running project instance** (`beet-monitoring-ec2`, `i-073e84b6723b69681`, `t3.small`, `ap-northeast-2a`), private address `10.80.2.56`, **no public IPv4**, subnet `subnet-064a6e704bbc519a0`, VPC `vpc-03359be9362a91f7d`, IAM role `beet-monitoring-ec2-role`, and **IMDSv2 Required**. The root `/dev/sda1` was originally **8 GiB** and was subsequently expanded to **20 GiB**, EBS volume `vol-0c26d853a1d672d9a`, with encryption **No**. `ec2.tf` captures these settings.
 
 **Confirmed in follow-up on 2026-11-18:**
 
@@ -61,11 +61,11 @@ The EC2 screenshots show **one running project instance** (`beet-monitoring-ec2`
 - Key pair: `beet-monitoring-key`
 - Security group: `sg-02997f65165a0b799` (`beet-monitoring-sg`)
 - Instance tag: `Project=Beet`
-- Root EBS: `gp3`, **8 GiB**, unencrypted
+- Root EBS: `gp3`, originally **8 GiB**, subsequently expanded to **20 GiB**, unencrypted
 
 The draft includes these settings in `ec2.tf`. IAM profile/role/policy creation code is still needed in STEP 5, and several VPC/NAT/SG tag details need verification.
 
-**Important:** A fixed private IP (`10.80.2.56`) reproduces this current instance's address, but attempting to create an additional EC2 with that address inside the same live VPC will conflict. EC2 root EBS 8 GiB was observed in this screenshot, superseding the earlier provisional 20 GiB figure. Existing deployed volumes may have operational changes not represented by an EC2 launch configuration. Terraform code does not recreate programs, Prometheus, Grafana, or their data inside the running instance. No state import or AWS changes have been performed. The previous project public EC2 is not in the latest screenshot's inventory and is not represented in this file.
+**Important:** A fixed private IP (`10.80.2.56`) reproduces this current instance's address, but attempting to create an additional EC2 with that address inside the same live VPC will conflict. EC2 root EBS was 8 GiB in the original screenshot but was subsequently expanded to 20 GiB. The Terraform draft now specifies 20 GiB. Existing deployed volumes may have operational changes not represented by an EC2 launch configuration. Terraform code does not recreate programs, Prometheus, Grafana, or their data inside the running instance. No state import or AWS changes have been performed. The previous project public EC2 is not in the latest screenshot's inventory and is not represented in this file.
 
 ## STEP 5 — EC2 IAM role (verified 2026-11-18)
 
@@ -204,3 +204,71 @@ See [VALIDATION.md](VALIDATION.md) for results, limitations, and safe local Terr
 ## EBS update (2026-11-19)
 
 The monitoring EC2 root EBS gp3 volume was expanded in AWS from 8 GiB to 20 GiB; `ec2.tf` now documents `volume_size = 20`. AWS resource updates are **not** performed by this Terraform project. Validate the existing EBS volume and OS filesystem separately if needed.
+
+
+## Tailscale subnet routing update (2026-11-24)
+
+The monitoring EC2 also acts as a Tailscale subnet router.
+
+### Network configuration
+
+- AWS VPC: `10.80.0.0/16`
+- On-premises OpenStack network: `10.0.0.0/24`
+- Monitoring EC2: `i-073e84b6723b69681`
+- Monitoring EC2 private IP: `10.80.2.56`
+- Primary ENI: `eni-0a8575cb6b18dc422`
+- Private route table: `rtb-0b7fce43abdba1d67`
+- Route: `10.0.0.0/24` -> monitoring EC2 ENI
+- EC2 Source/Destination Check: disabled
+
+### On-premises services
+
+- K3s Control Plane: `10.0.0.193`
+- Trove DBaaS: `10.0.0.49`
+- Octavia: `10.0.0.197`
+
+### Tailscale configuration
+
+The monitoring EC2 advertises the AWS VPC CIDR:
+
+`tailscale up --advertise-routes=10.80.0.0/16 --accept-routes --reset`
+
+IPv4 forwarding is enabled on the monitoring EC2.
+
+The on-premises Tailscale subnet router advertises
+`10.0.0.0/24` and forwards traffic toward OpenStack.
+
+The on-premises router uses iptables forwarding and
+MASQUERADE rules for connectivity.
+
+These operating-system configurations are documented
+but are NOT automatically provisioned by this Terraform code.
+
+### Security Group configuration
+
+The Terraform draft allows inbound traffic from:
+
+- `10.80.0.0/16` (all protocols)
+- `10.0.0.0/24` (all protocols)
+
+Outbound IPv4 traffic is allowed to `0.0.0.0/0`.
+
+Separate SSH TCP/22 and Grafana TCP/3000 ingress rules
+are intentionally omitted from the Terraform draft.
+
+IMPORTANT: The live AWS Security Group still contained
+the separate TCP/22 and TCP/3000 rules when inspected.
+The Terraform draft therefore differs from live AWS.
+
+### Verification and limitations
+
+- ICMP connectivity from a new AWS EC2 to `10.0.0.193`
+  was reported successful (4 packets received).
+- Application-level connectivity to K3s, Trove and Octavia
+  has not yet been verified here.
+- NAT may hide original source IP addresses.
+- The monitoring EC2 is a single point of failure for
+  the documented VPN route.
+- Terraform fmt and validate passed on 2026-11-24.
+- Existing AWS resources have NOT been imported into
+  Terraform state. DO NOT APPLY this configuration.

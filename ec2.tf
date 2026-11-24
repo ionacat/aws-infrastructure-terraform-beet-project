@@ -37,6 +37,7 @@ resource "aws_instance" "monitoring" {
   subnet_id                   = aws_subnet.private.id
   private_ip                  = "10.80.2.56"
   associate_public_ip_address = false
+  source_dest_check           = false
   iam_instance_profile        = aws_iam_instance_profile.monitoring.name
   key_name                    = var.monitoring_key_name
 
