@@ -29,6 +29,8 @@ def worker_label(name) -> str:
     """beet-k3s-w3 → 'w3 (증설 2번째)'. 증설 워커가 w2·w3 두 대라 고정 문구 'VM3' 대신 실제 이름을 씀."""
     if not name:
         return "증설 워커"
+    if name.startswith(config.AWS_NODE_PREFIX):
+        return f"AWS 노드 {name}"
     short = name.replace("beet-k3s-", "")
     order = config.MANAGED_WORKERS.index(name) + 1 if name in config.MANAGED_WORKERS else None
     return f"{short} (증설 {order}번째)" if order else short
@@ -202,6 +204,10 @@ RESULT = {   # {w} 자리에 실제 워커 이름
     "add_failed": ("❌", "어라, 드롭이 안 터졌어… 누가 좀 봐줘! 🙉", 0xE04040, "{w}를 띄우지 못했어요. 직접 확인이 필요해요."),
     "remove_done": ("✅", "앵콜까지 완벽! 무대에서 내려갑니다 👋", 0x40B060, "{w}를 비우고 삭제했어요. 자원을 OpenStack에 돌려줬어요."),
     "remove_failed": ("❌", "어라, 무대 철수가 꼬였어… 누가 좀 봐줘! 🙉", 0xE04040, "{w} 회수 중 문제가 생겼어요. 직접 확인이 필요해요."),
+    "aws_add_done": ("✅", "클라우드 무대 오픈! 관객 더 받아도 된다! ☁️", 0x40B060, "{w}가 K3s 노드로 합류했어요. 사내가 꽉 찬 만큼 AWS가 받아요."),
+    "aws_add_failed": ("❌", "클라우드 무대가 안 열려… 누가 좀 봐줘! 🙉", 0xE04040, "{w}가 제시간에 합류하지 못했어요. Step Functions 실행 기록을 확인해 주세요."),
+    "aws_remove_done": ("✅", "클라우드 무대 철수 완료, 다시 사내 공연으로! 👋", 0x40B060, "{w}를 정리하고 EC2를 종료했어요."),
+    "aws_remove_failed": ("❌", "클라우드 철수가 꼬였어… 누가 좀 봐줘! 🙉", 0xE04040, "{w}가 노드 목록에서 빠지지 않았어요. 직접 확인이 필요해요."),
 }
 
 
@@ -218,11 +224,11 @@ def result(ev) -> dict:
     fields = [{"name": "⏱ 실제 걸린 시간", "value": _mmss(ev.elapsed_sec), "inline": True}]
     if getattr(ev, "flavor", None):
         fields.append({"name": "🧩 사양", "value": ev.flavor, "inline": True})
-    if ev.kind == "add_done":
-        planned = config.LEAD_TIME_VM_MIN * 60
-        diff = ev.elapsed_sec - planned
+    if ev.kind in ("add_done", "aws_add_done"):
+        lead = config.LEAD_TIME_AWS_MIN if ev.kind == "aws_add_done" else config.LEAD_TIME_VM_MIN
+        diff = ev.elapsed_sec - lead * 60
         verdict = "✅ 예상 안에 끝남" if diff <= 0 else f"⚠️ 예상보다 {_mmss(diff)} 더 걸림 → 리드타임 늘려야 함"
-        fields.append({"name": "📏 예상 리드타임", "value": f"{config.LEAD_TIME_VM_MIN:.0f}분 · {verdict}", "inline": True})
+        fields.append({"name": "📏 예상 리드타임", "value": f"{lead:.0f}분 · {verdict}", "inline": True})
     tags = []
     embed = {"author": {"name": AUTHOR}, "title": f"{icon} {title}", "description": "\n".join(lines),
              "color": color, "fields": fields}

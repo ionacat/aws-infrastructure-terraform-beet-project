@@ -128,10 +128,12 @@ def capacity_context(forecasts):
     ready = by_node('kube_node_status_condition{condition="Ready",status="true"}')
     available = by_node('node_memory_MemAvailable_bytes{job="node-vm",layer="vm"}', "vm")
     total = by_node('node_memory_MemTotal_bytes{job="node-vm",layer="vm"}', "vm")
-    if not set(cpus) == set(memory) == set(ready) == set(available) == set(total):
+    # AWS 노드는 node-exporter 지표가 늦게 붙거나 없을 수 있음 → 쿠버네티스 지표만 있어도 받아들임
+    onprem = {n for n in cpus if not n.startswith(config.AWS_NODE_PREFIX)}
+    if not (set(cpus) == set(memory) == set(ready) and onprem <= set(available) and onprem <= set(total)):
         raise RuntimeError("Node telemetry is incomplete")
     nodes = {name: {"cpu": cpus[name], "memory": memory[name], "ready": ready[name] == 1,
-                    "used_memory": max(0, total[name] - available[name])} for name in cpus}
+                    "used_memory": max(0, total.get(name, 0) - available.get(name, 0))} for name in cpus}
     demand = {}
     for resource, key in (("cpu", "cluster_cpu_requests_ratio"), ("memory", "cluster_mem_requests_ratio")):
         capacity = sum(n[resource] for n in nodes.values())

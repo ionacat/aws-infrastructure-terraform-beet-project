@@ -48,9 +48,11 @@ services:
     container_name: analyzer
     environment:
       - PROMETHEUS_URL=http://prometheus:9090
-      - DRY_RUN=true          # 기본은 판단·알림만
+      - DRY_RUN=${DRY_RUN:-false}
       - LIVE_ADD_VM=true      # 단, VM3 추가는 실제 실행 (SSH → cp Ansible). 회수 등 나머지는 알림만
-      - AWS_ENABLED=false     # AWS 확장(선택 범위)을 넣기로 하면 true
+      - AWS_ENABLED=${AWS_ENABLED:-true}
+      - AWS_REGION=${AWS_REGION:-ap-northeast-2}
+      - AWS_EVENT_BUS=${AWS_EVENT_BUS:-beet-scaling-bus}
     volumes:
       - ./secrets:/run/secrets:ro   # 파일 하나만 마운트하면 파일이 없을 때 폴더로 생겨버려서 폴더째 마운트
     depends_on:
