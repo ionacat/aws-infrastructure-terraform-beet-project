@@ -223,12 +223,17 @@ def capacity_decision(m, state, now):
     state.capacity_nodes, state.capacity_seen = names, now
     managed = [w for w in config.MANAGED_WORKERS if w in nodes]
     m.vm3_nodes = len(managed)
+    # AWS 노드: 합류 직후·회수 중엔 NotReady일 수 있음 → 판단을 멈추지 않고 용량 계산에서만 뺌
+    aws_all = sorted(n for n in nodes if n.startswith(config.AWS_NODE_PREFIX))
+    aws = [n for n in aws_all if nodes[n]["ready"]]
+    m.aws_nodes = len(aws)
     if (not {"beet-k3s-cp", "beet-k3s-w1"}.issubset(nodes)
-            or set(nodes) - {"beet-k3s-cp", "beet-k3s-w1", *config.MANAGED_WORKERS}
-            or any(not n["ready"] for n in nodes.values())
+            or set(nodes) - {"beet-k3s-cp", "beet-k3s-w1", *config.MANAGED_WORKERS, *aws_all}
+            or any(not n["ready"] for name, n in nodes.items() if name not in aws_all)
             or not -10 <= now - c["observed_at"] <= 120):
         state.low_load_since = None
         return Decision(Action.NO_DATA, "노드 구성·Ready·지표 최신성 확인 필요", metrics=m)
+    nodes = {name: n for name, n in nodes.items() if n["ready"]}
     capacity = {r: sum(n[r] for n in nodes.values()) for r in ("cpu", "memory")}
     if min(capacity.values()) <= 0:
         return Decision(Action.NO_DATA, "노드 가용 자원 없음", metrics=m)
@@ -249,14 +254,22 @@ def capacity_decision(m, state, now):
     if grow:
         state.low_load_since = None
         quota = m.openstack_quota_used
+        blocked = None
+        if len(managed) == len(config.MANAGED_WORKERS):
+            blocked = "w2·w3 확장 한도 도달"
+        elif quota is None or quota >= config.QUOTA_LIMIT:
+            blocked = "프로젝트 할당량 확인 불가 또는 부족"
+        elif c["host"]["cpu_used_ratio"] >= .85 or c["host"]["free_memory"] < 6 * 1024**3:
+            blocked = "물리 호스트 CPU·메모리 안전 여유 부족"
         if cooldown:
             reason = "확장 필요 — 이전 작업 안정화 대기"
-        elif len(managed) == len(config.MANAGED_WORKERS):
-            action, reason = Action.SATURATED, "w2·w3 확장 한도 도달"
-        elif quota is None or quota >= config.QUOTA_LIMIT:
-            action, reason = Action.SATURATED, "프로젝트 할당량 확인 불가 또는 부족"
-        elif c["host"]["cpu_used_ratio"] >= .85 or c["host"]["free_memory"] < 6 * 1024**3:
-            action, reason = Action.SATURATED, "물리 호스트 CPU·메모리 안전 여유 부족"
+        elif blocked and config.AWS_ENABLED and len(aws_all) < config.AWS_MAX_NODES:
+            target = f"{config.AWS_NODE_PREFIX}{len(aws_all) + 1}"
+            action, reason = Action.ADD_AWS, f"{blocked} → 사내 포화, AWS EC2 합류 요청"
+        elif blocked and config.AWS_ENABLED:
+            action, reason = Action.SATURATED, f"{blocked}, AWS 노드도 한도({config.AWS_MAX_NODES}대) 도달"
+        elif blocked:
+            action, reason = Action.SATURATED, blocked
         else:
             target = next(w for w in config.MANAGED_WORKERS if w not in nodes)
             action, reason = Action.ADD_VM, "예측 자원 수요 또는 워커 RAM 압박 → EC2 사양 선택 후 단계별 실행 요청"
@@ -266,12 +279,23 @@ def capacity_decision(m, state, now):
             state.low_load_since = None
         elif state.low_load_since is None:
             state.low_load_since = now
-        if (low and managed and not cooldown and state.low_load_since is not None
+        if (low and (aws or managed) and not cooldown and state.low_load_since is not None
                 and now - state.low_load_since >= config.SCALE_IN_HOLD_SEC):
-            target = managed[-1]
+            target = aws[-1] if aws else managed[-1]   # 회수는 AWS부터 (비용 · 외부 의존 먼저 정리)
             if all(demand[r] <= (capacity[r] - nodes[target][r]) * .70 for r in capacity):
-                action, reason = Action.REMOVE_VM, "CPU·RAM 안정화 유지 및 잔여 자원 확인 → 마지막 워커부터 회수"
+                if aws:
+                    action, reason = Action.REMOVE_AWS, "CPU·RAM 안정화 유지 및 잔여 자원 확인 → AWS 노드부터 회수"
+                else:
+                    action, reason = Action.REMOVE_VM, "CPU·RAM 안정화 유지 및 잔여 자원 확인 → 마지막 워커부터 회수"
+            else:
+                target = None
     request = None
+    if action in (Action.ADD_AWS, Action.REMOVE_AWS):
+        request = {"version": 1, "request_id": uuid.uuid4().hex, "observed_at": c["observed_at"],
+                   "action": "add" if action == Action.ADD_AWS else "remove", "node": target,
+                   "demand": demand, "reason": reason}
+        return Decision(action, reason, target=target, metrics=m, request=request,
+                        lead_min=config.LEAD_TIME_AWS_MIN if action == Action.ADD_AWS else None)
     if action in (Action.ADD_VM, Action.REMOVE_VM):
         request = {"version": 1, "request_id": uuid.uuid4().hex, "observed_at": c["observed_at"],
                    "action": "add" if action == Action.ADD_VM else "remove", "worker": target,

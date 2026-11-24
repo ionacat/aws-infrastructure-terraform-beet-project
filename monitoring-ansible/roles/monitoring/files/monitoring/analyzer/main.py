@@ -3,6 +3,7 @@ import logging
 import time
 
 import actions
+import aws_bridge
 import card
 import config
 import executor
@@ -48,6 +49,7 @@ def main() -> None:
     exporter.start(config.METRICS_PORT)
     state = State()
     ex = executor.Executor(node_ready=prom.node_ready)
+    aws = aws_bridge.AwsTracker()
     state.last_action_at = ex.last_action_at
     last = None
 
@@ -60,6 +62,15 @@ def main() -> None:
             exporter.set_lead_time(ex.last_lead_sec)
 
             metrics = prom.read_metrics(forecasts)
+            if metrics.capacity:
+                aws_nodes = {n: v for n, v in metrics.capacity["nodes"].items()
+                             if n.startswith(config.AWS_NODE_PREFIX)}
+                ev = aws.tick(now, {n for n, v in aws_nodes.items() if v["ready"]}, set(aws_nodes))
+                if ev:
+                    state.last_action_at = now
+                    state.low_load_since = None
+                    log.info("AWS 실행 결과: %s (%.0f초) %s", ev.kind, ev.elapsed_sec, ev.detail)
+                    actions.notify_discord(embed=card.result(ev))
             d = decide(metrics, state, now)
             exporter.set_decision(d.action.value)
             # 같은 판단이 30초마다 반복돼도 실행·알림은 판단이 바뀔 때 한 번만
@@ -71,7 +82,7 @@ def main() -> None:
                 log.info("판단: %s — 방금 알린 것과 같음 (증설 워커 %d대 그대로) → 알림 생략", d.action.value, metrics.vm3_nodes)
             elif current != last:
                 log.info("판단: %s — %s", d.action.value, d.reason)
-                if acting and actions.execute(d, ex, now):
+                if acting and actions.execute(d, ex, now, aws):
                     state.last_action_at = now
                     exporter.count_action(d.action.value)
                     if actions.is_live(d.action):

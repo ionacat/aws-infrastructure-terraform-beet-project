@@ -30,6 +30,14 @@ WORKER_CONNECTION_DRAIN_SEC = int(os.getenv("WORKER_CONNECTION_DRAIN_SEC", "20")
 WORKER_TARGET_UTILIZATION = .75
 WORKER_POLL_SEC = int(os.getenv("WORKER_POLL_SEC", "5"))   # 증설·회수 작업 중엔 판단 주기(30초)와 별개로 5초마다 단계 결과 확인
 AWS_ENABLED = _env_bool("AWS_ENABLED", False)           # AWS 확장은 선택 범위 → 기본 꺼둠
+# AWS 확장: 분석 프로그램은 EventBridge에 요청 이벤트만 보냄 → Lambda → Step Functions가 EC2 생성·합류·회수
+AWS_NODE_PREFIX = os.getenv("AWS_NODE_PREFIX", "beet-aws-")       # Step Functions가 붙일 K3s 노드 이름 접두사
+AWS_MAX_NODES = int(os.getenv("AWS_MAX_NODES", "1"))               # 동시에 붙일 AWS 노드 최대 수
+AWS_REGION = os.getenv("AWS_REGION", "ap-northeast-2")
+AWS_EVENT_BUS = os.getenv("AWS_EVENT_BUS", "default")
+AWS_EVENT_SOURCE = os.getenv("AWS_EVENT_SOURCE", "beet.analyzer")
+AWS_JOB_FILE = os.getenv("AWS_JOB_FILE", "/var/lib/beet-analyzer/aws-job.json")
+AWS_JOB_TIMEOUT_MIN = float(os.getenv("AWS_JOB_TIMEOUT_MIN", "20"))  # 이 안에 노드가 붙거나 빠지지 않으면 실패 알림
 
 # ── 기준값 (scaling.yml 과 동일) ──────────────────────
 STEAL_THRESHOLD = 0.10          # 1단계: VM CPU steal 10% 넘으면 과밀 → 재배치
