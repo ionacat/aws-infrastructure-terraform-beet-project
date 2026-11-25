@@ -70,3 +70,10 @@ resource "aws_route" "private_onprem_tailscale" {
   destination_cidr_block = "10.0.0.0/24"
   network_interface_id   = aws_instance.monitoring.primary_network_interface_id
 }
+
+# Route additional on-premises subnet through Tailscale.
+resource "aws_route" "private_onprem_tailscale_10_10_10" {
+  route_table_id         = aws_route_table.private.id
+  destination_cidr_block = "10.10.10.0/24"
+  network_interface_id   = aws_instance.monitoring.primary_network_interface_id
+}
