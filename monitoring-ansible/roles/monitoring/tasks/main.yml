@@ -46,17 +46,21 @@
   args:
     creates: /etc/apt/sources.list.d/tailscale.list
 
-- name: 6. Tailscale 패키지 설치 (연동은 배포 후 수동 진행)
+- name: 6. Tailscale 패키지 설치
   become: true
   ansible.builtin.apt:
     name: tailscale
     state: present
     update_cache: true
 
+- name: 6-0. 서브넷 라우팅을 위한 IP 포워딩 활성화
+  become: true
+  ansible.builtin.shell: sysctl -w net.ipv4.ip_forward=1 && echo "net.ipv4.ip_forward=1" | tee -a /etc/sysctl.conf
+
 - name: 6-1. Tailscale VPN 자동 연결
   become: true
   ansible.builtin.command: >
-    tailscale up --authkey={{ tailscale_auth_key }} --hostname=beet-monitoring --accept-routes
+    tailscale up --authkey={{ tailscale_auth_key }} --hostname=beet-monitoring --accept-routes --advertise-routes=10.80.0.0/16
   args:
     creates: /var/lib/tailscale/tailscaled.state
   when: tailscale_auth_key is defined and tailscale_auth_key | length > 0
