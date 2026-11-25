@@ -1,0 +1,104 @@
+name: Terraform CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  AWS_EC2_METADATA_DISABLED: "true"
+  CHECKPOINT_DISABLE: "1"
+
+jobs:
+  validate:
+    name: Terraform format and validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: "1.14.0"
+          terraform_wrapper: false
+      - name: Check formatting
+        run: terraform fmt -check -recursive -diff
+      - name: Initialize providers without backend or AWS credentials
+        run: terraform init -backend=false -input=false -lockfile=readonly -no-color
+      - name: Validate configuration without a plan or apply
+        run: terraform validate -no-color
+
+  static:
+    name: Python YAML JSON and shell syntax
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install 'PyYAML>=6,<7'
+      - name: Parse configuration without running playbooks
+        shell: bash
+        run: |
+          python - <<'PY'
+          import ast, json, pathlib, subprocess
+          import yaml
+          names = subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0')
+          counts = {'python': 0, 'yaml': 0, 'json': 0, 'shell': 0}
+          failed = []
+          for name in filter(None, names):
+              p = pathlib.Path(name)
+              if any(x in p.parts for x in ('.git', '.terraform', 'secrets', '.venv', 'venv')):
+                  continue
+              try:
+                  if p.suffix == '.py':
+                      ast.parse(p.read_text(encoding='utf-8-sig'), filename=name)
+                      counts['python'] += 1
+                  elif p.suffix in ('.yml', '.yaml'):
+                      list(yaml.load_all(p.read_text(encoding='utf-8-sig'), Loader=yaml.BaseLoader))
+                      counts['yaml'] += 1
+                  elif p.suffix == '.json':
+                      json.loads(p.read_text(encoding='utf-8-sig'))
+                      counts['json'] += 1
+                  elif p.suffix == '.sh':
+                      subprocess.run(['bash', '-n', str(p)], check=True, capture_output=True)
+                      counts['shell'] += 1
+              except Exception as exc:
+                  failed.append(name + ': ' + type(exc).__name__)
+          print('Validated file counts:', counts)
+          for error in failed:
+              print(error)
+          if failed:
+              raise SystemExit(1)
+          PY
+
+  gate:
+    name: Terraform CI gate
+    if: always()
+    needs: [validate, static]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      VALIDATE: ${{ needs.validate.result }}
+      STATIC: ${{ needs.static.result }}
+    steps:
+      - run: |
+          test "$VALIDATE" = success
+          test "$STATIC" = success
+          echo "Static checks passed. AWS plan/apply/destroy and Ansible execution are excluded."
