@@ -1,0 +1,11 @@
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "CreateBeetPSAKeyPairs",
+            "Effect": "Allow",
+            "Action": "ec2:CreateKeyPair",
+            "Resource": "arn:aws:ec2:ap-northeast-2:536055838485:key-pair/beet-psa-*"
+        }
+    ]
+}

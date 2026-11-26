@@ -1,40 +1,19 @@
 {
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Sid": "ViewSecurityGroups",
-      "Effect": "Allow",
-      "Action": [
-        "ec2:DescribeSecurityGroups",
-        "ec2:DescribeSecurityGroupRules",
-        "ec2:DescribeTags"
-      ],
-      "Resource": "*"
-    },
-    {
-      "Sid": "ManageBeetSecurityGroupRules",
-      "Effect": "Allow",
-      "Action": [
-        "ec2:AuthorizeSecurityGroupIngress",
-        "ec2:RevokeSecurityGroupIngress",
-        "ec2:AuthorizeSecurityGroupEgress",
-        "ec2:RevokeSecurityGroupEgress",
-        "ec2:ModifySecurityGroupRules",
-        "ec2:UpdateSecurityGroupRuleDescriptionsIngress",
-        "ec2:UpdateSecurityGroupRuleDescriptionsEgress"
-      ],
-      "Resource": "arn:aws:ec2:ap-northeast-2:536055838485:security-group/*",
-      "Condition": {
-        "ArnEquals": {
-          "ec2:Vpc": "arn:aws:ec2:ap-northeast-2:536055838485:vpc/vpc-03359be9362a91f7d"
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "CreateSecurityGroupsInBeetVPC",
+            "Effect": "Allow",
+            "Action": "ec2:CreateSecurityGroup",
+            "Resource": [
+                "arn:aws:ec2:ap-northeast-2:536055838485:vpc/vpc-03359be9362a91f7d",
+                "arn:aws:ec2:ap-northeast-2:536055838485:security-group/*"
+            ],
+            "Condition": {
+                "ArnEquals": {
+                    "ec2:Vpc": "arn:aws:ec2:ap-northeast-2:536055838485:vpc/vpc-03359be9362a91f7d"
+                }
+            }
         }
-      }
-    },
-    {
-      "Sid": "ModifyExistingRuleResources",
-      "Effect": "Allow",
-      "Action": "ec2:ModifySecurityGroupRules",
-      "Resource": "arn:aws:ec2:ap-northeast-2:536055838485:security-group-rule/*"
-    }
-  ]
+    ]
 }

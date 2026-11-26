@@ -5,3 +5,7 @@
 *.tfvars.json
 *.pem
 *.key
+
+# Terraform local working directory
+.terraform
+.terraform/

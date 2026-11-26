@@ -1,0 +1,11 @@
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "AllowPrivateSubnetForEC2Launch",
+            "Effect": "Allow",
+            "Action": "ec2:RunInstances",
+            "Resource": "arn:aws:ec2:ap-northeast-2:536055838485:subnet/subnet-064a6e704bbc519a0"
+        }
+    ]
+}

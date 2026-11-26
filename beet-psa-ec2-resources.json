@@ -1,0 +1,43 @@
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "AllowT3SmallInstance",
+            "Effect": "Allow",
+            "Action": "ec2:RunInstances",
+            "Resource": "arn:aws:ec2:ap-northeast-2:536055838485:instance/*",
+            "Condition": {
+                "StringEquals": {
+                    "ec2:InstanceType": "t3.small"
+                }
+            }
+        },
+        {
+            "Sid": "AllowSupportingResources",
+            "Effect": "Allow",
+            "Action": "ec2:RunInstances",
+            "Resource": [
+                "arn:aws:ec2:ap-northeast-2::image/ami-*",
+                "arn:aws:ec2:ap-northeast-2:536055838485:volume/*",
+                "arn:aws:ec2:ap-northeast-2:536055838485:network-interface/*",
+                "arn:aws:ec2:ap-northeast-2:536055838485:key-pair/*",
+                "arn:aws:ec2:ap-northeast-2:536055838485:security-group/sg-0b69dbc8e038ab5c4"
+            ]
+        },
+        {
+            "Sid": "AllowTagsDuringCreation",
+            "Effect": "Allow",
+            "Action": "ec2:CreateTags",
+            "Resource": [
+                "arn:aws:ec2:ap-northeast-2:536055838485:instance/*",
+                "arn:aws:ec2:ap-northeast-2:536055838485:volume/*",
+                "arn:aws:ec2:ap-northeast-2:536055838485:network-interface/*"
+            ],
+            "Condition": {
+                "StringEquals": {
+                    "ec2:CreateAction": "RunInstances"
+                }
+            }
+        }
+    ]
+}

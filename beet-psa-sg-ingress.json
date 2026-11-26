@@ -1,0 +1,11 @@
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "AllowIngressForPSASecurityGroup",
+            "Effect": "Allow",
+            "Action": "ec2:AuthorizeSecurityGroupIngress",
+            "Resource": "arn:aws:ec2:ap-northeast-2:536055838485:security-group/sg-0b69dbc8e038ab5c4"
+        }
+    ]
+}
